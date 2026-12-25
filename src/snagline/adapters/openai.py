@@ -47,6 +47,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import itertools
+import logging
 import time
 from typing import Any, Literal
 
@@ -57,6 +58,16 @@ try:
 except Exception:  # pragma: no cover
     OpenAI = None  # type: ignore
     AsyncOpenAI = None  # type: ignore
+
+
+logger = logging.getLogger("snagline")
+
+
+def _warn_observation_failure() -> None:
+    # A host logging handler may itself fail. Do not leak SDK payloads or
+    # let reporting an observation failure replace the host outcome.
+    with contextlib.suppress(Exception):
+        logger.warning("snagline openai adapter observation failed; event dropped")
 
 
 def _extract_tokens(result: Any) -> tuple[int | None, int | None]:
@@ -213,7 +224,7 @@ class _SyncStreamWrapper:
             return
         self._emitted = True
         # Observation must not replace a host result or exception.
-        with contextlib.suppress(Exception):
+        try:
             latency = (time.perf_counter() - self._start) * 1000.0
             tokens_in, tokens_out = (None, None)
             if not error and self._last is not None:
@@ -238,6 +249,8 @@ class _SyncStreamWrapper:
                 metadata={"adapter": "openai", "stream": True},
             )
             self._monitor.ingest(event)
+        except Exception:
+            _warn_observation_failure()
 
     # No __del__: a stream dropped without reaching exhaustion, close(), or an
     # iteration error never completed, so it is deliberately not recorded.
@@ -324,7 +337,7 @@ class _AsyncStreamWrapper:
             return
         self._emitted = True
         # Observation must not replace a host result or exception.
-        with contextlib.suppress(Exception):
+        try:
             latency = (time.perf_counter() - self._start) * 1000.0
             tokens_in, tokens_out = (None, None)
             if not error and self._last is not None:
@@ -347,6 +360,8 @@ class _AsyncStreamWrapper:
                 metadata={"adapter": "openai", "stream": True},
             )
             self._monitor.ingest(event)
+        except Exception:
+            _warn_observation_failure()
 
 
 def _emit_now(
@@ -362,7 +377,7 @@ def _emit_now(
     result: Any,
 ) -> None:
     # Observation must not replace a host result or exception.
-    with contextlib.suppress(Exception):
+    try:
         latency = (time.perf_counter() - start) * 1000.0
         tokens_in, tokens_out = (None, None)
         if not error:
@@ -383,6 +398,8 @@ def _emit_now(
             metadata={"adapter": "openai"},
         )
         monitor.ingest(event)
+    except Exception:
+        _warn_observation_failure()
 
 
 def _is_async_call(original: Any) -> bool:

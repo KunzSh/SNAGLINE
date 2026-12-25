@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import itertools
+import logging
 import time
 from typing import Any, Literal
 
@@ -45,6 +46,16 @@ try:
 except Exception:  # pragma: no cover
     Anthropic = None  # type: ignore
     AsyncAnthropic = None  # type: ignore
+
+
+logger = logging.getLogger("snagline")
+
+
+def _warn_observation_failure() -> None:
+    # A host logging handler may itself fail. Do not leak SDK payloads or
+    # let reporting an observation failure replace the host outcome.
+    with contextlib.suppress(Exception):
+        logger.warning("snagline anthropic adapter observation failed; event dropped")
 
 
 def _extract_tokens(result: Any) -> tuple[int | None, int | None]:
@@ -226,7 +237,7 @@ class _SyncStreamWrapper:
             return
         self._emitted = True
         # Observation must not replace a host result or exception.
-        with contextlib.suppress(Exception):
+        try:
             latency = (time.perf_counter() - self._start) * 1000.0
             tokens_in, tokens_out = (None, None)
             if not error:
@@ -256,6 +267,8 @@ class _SyncStreamWrapper:
                 metadata={"adapter": "anthropic", "stream": True},
             )
             self._monitor.ingest(event)
+        except Exception:
+            _warn_observation_failure()
 
     def _track_usage(self, chunk: Any) -> None:
         ti, to = _stream_usage(chunk)
@@ -351,7 +364,7 @@ class _AsyncStreamWrapper:
             return
         self._emitted = True
         # Observation must not replace a host result or exception.
-        with contextlib.suppress(Exception):
+        try:
             latency = (time.perf_counter() - self._start) * 1000.0
             tokens_in, tokens_out = (None, None)
             if not error:
@@ -381,6 +394,8 @@ class _AsyncStreamWrapper:
                 metadata={"adapter": "anthropic", "stream": True},
             )
             self._monitor.ingest(event)
+        except Exception:
+            _warn_observation_failure()
 
     def _track_usage(self, chunk: Any) -> None:
         ti, to = _stream_usage(chunk)
@@ -403,7 +418,7 @@ def _emit_now(
     result: Any,
 ) -> None:
     # Observation must not replace a host result or exception.
-    with contextlib.suppress(Exception):
+    try:
         latency = (time.perf_counter() - start) * 1000.0
         tokens_in, tokens_out = (None, None)
         if not error:
@@ -424,6 +439,8 @@ def _emit_now(
             metadata={"adapter": "anthropic"},
         )
         monitor.ingest(event)
+    except Exception:
+        _warn_observation_failure()
 
 
 def _is_async_call(original: Any) -> bool:
